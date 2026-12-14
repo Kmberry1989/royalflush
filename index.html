@@ -860,7 +860,7 @@
     <header class="topbar">
       <div class="brand">
         <h1>Royal Flush</h1>
-        <p>Static casino collection</p>
+        <p>Simulated credits · no cash value</p><p id="saveStatus" role="status"></p>
       </div>
       <div class="stats" aria-label="Game status">
         <div class="stat"><span>Credits</span><strong id="credits">0</strong></div>
@@ -1057,6 +1057,9 @@
       bet: 10,
       machine: "classic",
       spinning: false,
+      wheelPending: false,
+      wheelOpen: false,
+      wheelSpinning: false,
       soundOn: true,
       mascot: "dealer",
       mascotTimer: null,
@@ -1085,27 +1088,40 @@
     function loadState() {
       try {
         const saved = JSON.parse(localStorage.getItem("royalFlushSave") || "{}");
-        if (Number.isFinite(saved.credits)) state.credits = saved.credits;
+        if (!saved || typeof saved !== "object" || Array.isArray(saved)) return;
+        if (Number.isSafeInteger(saved.credits) && saved.credits >= 0) state.credits = saved.credits;
         if (typeof saved.soundOn === "boolean") state.soundOn = saved.soundOn;
-        if (typeof saved.mascot === "string") state.mascot = saved.mascot;
-        if (Number.isFinite(saved.lastDaily)) state.lastDaily = saved.lastDaily;
+        if (["dealer", "showgirl", "lion"].includes(saved.mascot)) state.mascot = saved.mascot;
+        if (Number.isFinite(saved.lastDaily) && saved.lastDaily > 0 && saved.lastDaily <= Date.now()) state.lastDaily = saved.lastDaily;
       } catch (_) {}
     }
 
     function saveState() {
-      localStorage.setItem("royalFlushSave", JSON.stringify({
+      try {
+        localStorage.setItem("royalFlushSave", JSON.stringify({
         credits: state.credits,
         soundOn: state.soundOn,
         mascot: state.mascot,
         lastDaily: state.lastDaily || 0
-      }));
+        }));
+        $("#saveStatus").textContent = "";
+      } catch (_) {
+        $("#saveStatus").textContent = "Session only: saving is unavailable in this browser.";
+      }
     }
 
     function format(n) {
       return Math.round(n).toLocaleString();
     }
 
+    function isBusy() {
+      return state.spinning || state.wheelPending || state.wheelOpen;
+    }
+
     function updateHud() {
+      document.querySelectorAll('.tab, #betDown, #betUp, #maxBetBtn, #spinBtn, [data-test-effect]').forEach(button => {
+        button.disabled = isBusy();
+      });
       creditsEl.textContent = format(state.credits);
       lastWinEl.textContent = format(state.lastWin);
       betEl.textContent = format(state.bet);
@@ -1210,11 +1226,21 @@
       return `${col * 50}% ${row * 50}%`;
     }
 
+    // Canonical payout indices map to different cells in each supplied sheet.
+    function symbolInfo(index, sheet) {
+      const config = sheet === ASSETS.classic
+        ? { frames: [0,1,2,3,5,6,7,4,8], names: ['Cherry','Lemon','Grape','Bell','Bar','Seven','Diamond','Watermelon','Wild'] }
+        : sheet === ASSETS.luxury
+        ? { frames: [1,2,3,4,5,6,7,0,8], names: ['Coin','Champagne','Roulette','Ring','Dollar','Club','Diamond','Crown','Wild'] }
+        : { frames: [8,0,5,2,4,3,1,7,6], names: ['Lightning','Cherry','Horseshoe','Bell','Bar','Seven','Diamond','Flower','Wild'] };
+      return { frame: config.frames[index], name: config.names[index] };
+    }
+
     function setSymbol(el, index, sheet) {
       el.dataset.symbol = String(index);
-      el.title = SYMBOLS[index].name;
+      el.title = symbolInfo(index, sheet).name;
       el.style.backgroundImage = `url("${sheet}")`;
-      el.style.backgroundPosition = symbolPosition(index);
+      el.style.backgroundPosition = symbolPosition(symbolInfo(index, sheet).frame);
     }
 
     function setMascotFrame(frame) {
@@ -1300,22 +1326,38 @@
       const machine = MACHINES[state.machine];
       const paytable = $("#paytable");
       paytable.innerHTML = "";
-      for (const item of machine.payouts) {
+      const entries = [...machine.payouts];
+      if (machine.rows === 1) {
+        for (let symbol = 0; symbol < SYMBOLS.length; symbol++) {
+          if (!entries.some(item => item.symbol === symbol)) entries.push({ symbol, pays: 8 });
+        }
+        entries.push({ symbol: 0, pair: true, pays: 3 });
+      }
+      for (const item of entries) {
         const row = document.createElement("div");
         row.className = "pay-row";
         const mini = document.createElement("div");
         mini.className = "mini-symbol";
         setSymbol(mini, item.symbol, machine.sheet);
         const label = document.createElement("span");
-        label.textContent = item.label;
+        const name = symbolInfo(item.symbol, machine.sheet).name;
+        label.textContent = machine.rows === 1
+          ? `${item.pair ? 'Pair of' : 'Three'} ${name}${name === 'Champagne' ? '' : 's'}`
+          : item.label;
         const pays = document.createElement("strong");
         pays.textContent = typeof item.pays === "number" ? `${item.pays}x` : item.pays;
         row.append(mini, label, pays);
         paytable.appendChild(row);
       }
+      if (machine.rows > 1) {
+        const explanation = document.createElement('p');
+        explanation.textContent = 'Seven paylines. 3, 4 or 5 matching symbols pay 1, 2 or 3 times the listed base. The star is wild. Three or more Lightning symbols anywhere trigger the wheel.';
+        paytable.appendChild(explanation);
+      }
     }
 
     function setMachine(name) {
+      if (isBusy() || !Object.hasOwn(MACHINES, name)) return;
       state.machine = name;
       const machine = MACHINES[name];
       state.bet = machine.bets[Math.min(1, machine.bets.length - 1)];
@@ -1407,10 +1449,10 @@
       if (row[0] === row[1] && row[1] === row[2]) {
         const match = machine.payouts.find(p => p.symbol === row[0]);
         const multiplier = match && typeof match.pays === "number" ? match.pays : 8;
-        return { win: state.bet * multiplier, coords: [[0,0], [1,0], [2,0]], label: `Three ${SYMBOLS[row[0]].name}s` };
+        return { win: state.bet * multiplier, coords: [[0,0], [1,0], [2,0]], label: `Three ${symbolInfo(row[0], machine.sheet).name}s` };
       }
       if (row.filter(v => v === 0).length >= 2) {
-        return { win: state.bet * 3, coords: row.map((v, i) => v === 0 ? [i, 0] : null).filter(Boolean), label: "Cherry pair" };
+        return { win: state.bet * 3, coords: row.map((v, i) => v === 0 ? [i, 0] : null).filter(Boolean), label: `${symbolInfo(0, machine.sheet).name} pair` };
       }
       return { win: 0, coords: [], label: "No win" };
     }
@@ -1458,7 +1500,7 @@
     }
 
     async function spin() {
-      if (state.spinning) return;
+      if (isBusy()) return;
       const machine = MACHINES[state.machine];
       if (state.credits < state.bet) {
         noticeEl.textContent = "Not enough credits for that bet.";
@@ -1492,16 +1534,16 @@
       if (state.machine === "neon") {
         const lightning = grid.flat().filter(v => v === 0).length;
         drawBingoBall();
-        if (lightning >= 3) setTimeout(openWheel, 450);
+        if (lightning >= 3) { state.wheelPending = true; setTimeout(openWheel, 450); }
       }
 
       celebrate(result.win);
-      updateHud();
       state.spinning = false;
-      $("#spinBtn").disabled = false;
+      updateHud();
     }
 
     function changeBet(delta) {
+      if (isBusy()) return;
       const bets = MACHINES[state.machine].bets;
       const idx = bets.indexOf(state.bet);
       const next = Math.max(0, Math.min(bets.length - 1, idx + delta));
@@ -1580,6 +1622,10 @@
     }
 
     function openWheel() {
+      if (state.wheelOpen || state.wheelSpinning) return;
+      state.wheelPending = false;
+      state.wheelOpen = true;
+      updateHud();
       wheelModal.classList.add("show");
       renderBonusWheel();
       wheelCenter.innerHTML = "BONUS<br>WHEEL";
@@ -1592,8 +1638,11 @@
     }
 
     function spinWheel() {
+      if (!state.wheelOpen || state.wheelSpinning) return;
+      state.wheelSpinning = true;
       const idx = Math.floor(Math.random() * BONUS_WHEEL_PRIZES.length);
       const prize = BONUS_WHEEL_PRIZES[idx];
+      const credits = prize.credits();
       const segmentSize = 360 / BONUS_WHEEL_PRIZES.length;
       const targetAngle = idx * segmentSize + segmentSize / 2;
       $("#wheelSpin").disabled = true;
@@ -1603,7 +1652,6 @@
       setTimeout(() => {
         stopLobbyAnimation();
         wheelImg.classList.remove("spinning");
-        const credits = prize.credits();
         state.credits += credits;
         state.lastWin = credits;
         wheelCenter.innerHTML = `${prize.label}<br>+${format(credits)}`;
@@ -1617,7 +1665,10 @@
         updateHud();
         setTimeout(() => {
           wheelModal.classList.remove("show");
+          state.wheelOpen = false;
+          state.wheelSpinning = false;
           $("#wheelSpin").disabled = false;
+          updateHud();
         }, 1800);
       }, 4100);
     }
@@ -1641,6 +1692,7 @@
     }
 
     function setMascot(type) {
+      if (!["dealer", "showgirl", "lion"].includes(type)) return;
       state.mascot = type;
       mascotSprite.style.backgroundImage = `url("${ASSETS.mascot(type)}")`;
       document.querySelectorAll(".picker button").forEach(btn => btn.classList.toggle("active", btn.dataset.mascot === type));
@@ -1650,6 +1702,7 @@
     }
 
     function runTestEffect(type) {
+      if (isBusy()) return;
       if (type === "small-win") {
         noticeEl.innerHTML = "<strong>Test:</strong> small win effects.";
         runWinEffects(state.bet * 12);
@@ -1692,6 +1745,7 @@
       $("#betDown").addEventListener("click", () => changeBet(-1));
       $("#betUp").addEventListener("click", () => changeBet(1));
       $("#maxBetBtn").addEventListener("click", () => {
+        if (isBusy()) return;
         const bets = MACHINES[state.machine].bets;
         state.bet = bets[bets.length - 1];
         updateHud();
@@ -1706,7 +1760,11 @@
       document.querySelectorAll("[data-test-effect]").forEach(btn => btn.addEventListener("click", () => runTestEffect(btn.dataset.testEffect)));
       $("#wheelSpin").addEventListener("click", spinWheel);
       wheelModal.addEventListener("click", event => {
-        if (event.target === wheelModal && !$("#wheelSpin").disabled) wheelModal.classList.remove("show");
+        if (event.target === wheelModal && !state.wheelSpinning) {
+          wheelModal.classList.remove("show");
+          state.wheelOpen = false;
+          updateHud();
+        }
       });
       window.addEventListener("keydown", event => {
         if (event.code === "Space" && !event.repeat) {
