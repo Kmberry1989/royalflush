@@ -1025,7 +1025,11 @@
           { symbol: 6, label: "Diamond line", pays: 60 },
           { symbol: 5, label: "Seven line", pays: 45 },
           { symbol: 4, label: "Bar line", pays: 25 },
-          { symbol: 0, label: "3+ Lightning", pays: "Wheel" }
+          { symbol: 0, label: "Lightning line / 3+ anywhere", pays: "12x + Wheel" },
+          { symbol: 3, label: "Bell line", pays: 16 },
+          { symbol: 1, label: "Cherry line", pays: 10 },
+          { symbol: 2, label: "Horseshoe line", pays: 10 },
+          { symbol: 7, label: "Flower line", pays: 18 }
         ]
       }
     };
@@ -1342,7 +1346,7 @@
         const label = document.createElement("span");
         const name = symbolInfo(item.symbol, machine.sheet).name;
         label.textContent = machine.rows === 1
-          ? `${item.pair ? 'Pair of' : 'Three'} ${name}${name === 'Champagne' ? '' : 's'}`
+          ? `${item.pair ? 'Pair of' : 'Three'} ${name === 'Cherry' ? 'Cherries' : name + (name === 'Champagne' ? '' : 's')}`
           : item.label;
         const pays = document.createElement("strong");
         pays.textContent = typeof item.pays === "number" ? `${item.pays}x` : item.pays;
